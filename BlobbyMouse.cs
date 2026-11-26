@@ -7,6 +7,7 @@
 //   BlobbyMouse.exe            run (single instance), draw only while a Parsec guest is connected
 //   BlobbyMouse.exe --always   draw regardless of the Parsec detector (testing)
 //   BlobbyMouse.exe --exit     close the running instance
+//   BlobbyMouse.exe --settings open the settings window (of the running instance)
 // Build: .\build.ps1 (see README.md)
 using System;
 using System.Collections.Generic;
@@ -36,25 +37,22 @@ class BlobbyMouse : Native
     static int lastDetect = int.MinValue / 2, lastTopmost, periodMs;
     static double lastT, lastMoveT = -100, spawnAcc, lastFxT;
 
-    // sprite = the current cursor shape (premultiplied BGRA) and derived geometry
-    static IntPtr spriteCursor = new IntPtr(-1);
+    // sprite = the current cursor shape; the Renderer holds everything derived from it
+    static IntPtr spriteCursor = new IntPtr(-1), arrowCursor;
     static uint spriteDpi;
-    static int[] spr, frame;
-    static int sw, sh, hx, hy, margin, bx0, bx1, by0, by1; // bx/by: opaque bounding box of the sprite
-    static float scale = 1, L = 32, maxBend;
-    static readonly List<PointF> anchors = new List<PointF>();
-    static readonly List<float> anchorWeights = new List<float>();
-
-    // glass: per inside-pixel lookup tables built once per shape (see BuildGlass)
+    static readonly Renderer R = new Renderer();
+    static float scale { get { return R.scale; } }
+    static int hx { get { return R.hx; } }
+    static int hy { get { return R.hy; } }
+    static int margin { get { return R.margin; } }
+    static List<PointF> anchors { get { return R.anchors; } }
+    static List<float> anchorWeights { get { return R.anchorWeights; } }
     static MagCapture mag;
-    static int[] src, glassImg, cap, gIdx, gOff, gMul, gAdd, gCov;
-    static float[] gBend;
-    static int maxOff, capW, capH, capX, capY, capSeq = -1;
-    static bool glassOn;
+    static int capSeq = -1;
 
     // motion state
     static POINT lastPt; static bool havePt, deformedOnScreen;
-    static float velX, velY, bendX, bendY, bendVX, bendVY;
+    static float velX, velY;
     static int lastWinX = int.MinValue, lastWinY;
 
     class Hanging { public PointF A; public float R, P; }
@@ -65,9 +63,16 @@ class BlobbyMouse : Native
     [STAThread]
     static int Main(string[] args)
     {
+        bool openSettings = false;
         foreach (var a in args)
         {
             if (a == "--always") always = true;
+            else if (a == "--settings")
+            {
+                IntPtr w = FindWindow(ClassName, null);   // already running: ask it to open the window
+                if (w != IntPtr.Zero) { PostMessage(w, CmdSettings, IntPtr.Zero, IntPtr.Zero); return 0; }
+                openSettings = true;
+            }
             else if (a == "--restore") { SysCursors.Restore(); return 0; }   // recovery: bring the Windows pointer back
             else if (a == "--watchdog") { Watchdog(args); return 0; }
             else if (a == "--exit")
@@ -93,6 +98,8 @@ class BlobbyMouse : Native
         mag = new MagCapture();
         UpdateExclusions();
         RegisterToggleHotkey();
+        arrowCursor = LoadCursor(IntPtr.Zero, 32512 /*IDC_ARROW*/);
+        Ui.Start(cfg.Path, openSettings);
 
         timer = CreateWaitableTimerExW(IntPtr.Zero, null, 2 /*HIGH_RESOLUTION*/, 0x1F0003);
         if (timer == IntPtr.Zero) timer = CreateWaitableTimerExW(IntPtr.Zero, null, 0, 0x1F0003);
@@ -112,13 +119,13 @@ class BlobbyMouse : Native
                 }
                 while (PeekMessage(out msg, IntPtr.Zero, 0, 0, 1 /*PM_REMOVE*/))
                 {
-                    if (msg.message == 0x0012 /*WM_QUIT*/) { GC.KeepAlive(mutex); return 0; }
+                    if (msg.message == 0x0012 /*WM_QUIT*/) { Ui.Stop(); GC.KeepAlive(mutex); return 0; }
                     TranslateMessage(ref msg);
                     DispatchMessage(ref msg);
                 }
             }
         }
-        finally { SysCursors.Restore(); }
+        finally { SysCursors.Restore(); Ui.Stop(); }
     }
 
     static void SetPeriod(int ms)
@@ -140,6 +147,10 @@ class BlobbyMouse : Native
             lastDetect = now;
             parsecActive = detector.IsActive();
             active = always || manualOn || parsecActive;
+        }
+        if (now - lastCfgCheck >= 100)   // settings window edits apply within ~0.1 s
+        {
+            lastCfgCheck = now;
             if (cfg.ReloadIfChanged()) { spriteCursor = new IntPtr(-1); RegisterToggleHotkey(); }
         }
         UpdateToast(t);
@@ -173,28 +184,15 @@ class BlobbyMouse : Native
         float speed = (float)Math.Sqrt(velX * velX + velY * velY);
         if (speed > 40 * scale) lastMoveT = t;
 
-        // jelly bend: under-damped spring chasing a lag vector opposite to the motion
-        if (cfg.Bend && maxBend > 0)
-        {
-            float tx = 0, ty = 0;
-            if (speed > 1)
-            {
-                float mag = maxBend * (float)Math.Tanh(speed * 0.012f * cfg.BendStrength / maxBend);
-                tx = -velX / speed * mag; ty = -velY / speed * mag;
-            }
-            const float K = 220, D = 10.5f;
-            bendVX += (K * (tx - bendX) - D * bendVX) * dt; bendVY += (K * (ty - bendY) - D * bendVY) * dt;
-            bendX += bendVX * dt; bendY += bendVY * dt;
-            float m = (float)Math.Sqrt(bendX * bendX + bendY * bendY), lim = maxBend * 1.25f;
-            if (m > lim) { bendX *= lim / m; bendY *= lim / m; }
-            if (m < 0.2f && Math.Abs(bendVX) + Math.Abs(bendVY) < 3 && speed < 5) bendX = bendY = bendVX = bendVY = 0;
-        }
-        else bendX = bendY = bendVX = bendVY = 0;
+        // jelly bend (spring chasing a lag opposite to the motion) and Pointy mode (the arrow is towed
+        // by its tip and swings to point along the motion); a new rotation step means a new shape
+        if (R.Step(dt, t, velX, velY, speed)) reshaped = true;
 
         UpdateDrips(t, dt, speed);
 
         int wx = ci.pt.X - hx - margin, wy = ci.pt.Y - hy - margin;
-        bool deformed = bendX != 0 || bendY != 0 || hanging.Count > 0;
+        bool deformed = R.bendX != 0 || R.bendY != 0 || hanging.Count > 0;
+        bool glassOn = R.glassOn;
         // the pointer position follows every tick (~125 Hz); effect frames are redrawn at <= ~60 Hz,
         // and the glass keeps refreshing what is underneath at ~12 Hz while the pointer is still
         bool moving = t - lastMoveT < 0.2;
@@ -222,8 +220,14 @@ class BlobbyMouse : Native
     }
 
     // ---- manual mode: hotkey, hiding the real Windows pointer, safety -------------------
-    static bool manualOn, parsecActive, onDefaultDesktop = true;
-    static int lastDesktopCheck;
+    public static volatile bool manualOn, parsecActive;
+    static bool onDefaultDesktop = true;
+    public static bool HotkeyViaHook { get { return kbHook != IntPtr.Zero; } }
+    public static IntPtr OverlayHwnd { get { return cursorLayer == null ? IntPtr.Zero : cursorLayer.Hwnd; } }
+    // commands posted from the tray / settings thread to the overlay window (handled on this thread)
+    public const uint CmdToggle = 0x8001, CmdAutomatic = 0x8002, CmdRestore = 0x8003, CmdSettings = 0x8004;
+    public static bool IsActiveHotkey(int mods, int vk) { return mods == hotkeyMods && vk == hotkeyVk; }
+    static int lastDesktopCheck, lastCfgCheck;
     static double overlayOkSince = -1, toastStart = -10;
     static Layer toastLayer;
     static string toastText;
@@ -339,7 +343,7 @@ class BlobbyMouse : Native
                 if (down)
                 {
                     int mods = (Pressed(0x11) ? 2 : 0) | (Pressed(0x12) ? 1 : 0) | (Pressed(0x10) ? 4 : 0) | (Pressed(0x5B) || Pressed(0x5C) ? 8 : 0);
-                    if (mods == hotkeyMods)
+                    if (mods == hotkeyMods && !Ui.RecordingHotkey)
                     {
                         if (!swallowedDown) PostMessage(cursorLayer.Hwnd, 0x0312, new IntPtr(1), IntPtr.Zero);
                         swallowedDown = true;
@@ -354,7 +358,7 @@ class BlobbyMouse : Native
 
     static bool Pressed(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
-    static bool ParseHotkey(string s, out int mods, out int vk)
+    public static bool ParseHotkey(string s, out int mods, out int vk)
     {
         mods = 0; vk = 0;
         foreach (var raw in s.Split('+'))
@@ -366,7 +370,13 @@ class BlobbyMouse : Native
             else if (p == "WIN") mods |= 8;
             else if (p.Length == 1 && char.IsLetterOrDigit(p[0])) vk = p[0];
             else if (p.Length >= 2 && p[0] == 'F' && int.TryParse(p.Substring(1), out vk) && vk >= 1 && vk <= 24) vk = 0x6F + vk;
-            else return false;
+            else
+            {
+                // any other key by its System.Windows.Forms.Keys name (PageUp, Insert, OemQuestion, NumPad5, ...)
+                try { vk = (int)(System.Windows.Forms.Keys)Enum.Parse(typeof(System.Windows.Forms.Keys), raw.Trim(), true) & 0xFFFF; }
+                catch { return false; }
+                if (vk == 0 || vk > 0xFE) return false;
+            }
         }
         return vk != 0;
     }
@@ -428,56 +438,65 @@ class BlobbyMouse : Native
         cursorLayer.Hide();
         foreach (var f in falling) f.Layer.Hide();
         falling.Clear(); hanging.Clear();
-        havePt = false; lastFxT = -1; velX = velY = bendX = bendY = bendVX = bendVY = 0; deformedOnScreen = true;
+        havePt = false; lastFxT = -1; velX = velY = 0; R.ResetMotion(); deformedOnScreen = true;
     }
 
     // ---- sprite ---------------------------------------------------------------------------
     static void LoadSprite(IntPtr hCursor, uint dpi)
     {
-        spriteCursor = hCursor; spriteDpi = dpi; scale = dpi / 96f;
+        spriteCursor = hCursor; spriteDpi = dpi;
         int w, h, x, y;
         IntPtr real;   // while the system pointers are blanked, draw from copies of the real ones
         int[] px = CursorPixels(SysCursors.Hidden && SysCursors.Cache.TryGetValue(hCursor, out real) ? real : hCursor, out w, out h, out x, out y);
-        if (px == null) px = ArrowPixels(dpi, out w, out h, out x, out y);
-        else
+        float cell;    // the size the bitmap is designed for (a standard cursor fills a square cell)
+        if (px == null) { px = ArrowPixels(dpi, out w, out h, out x, out y); cell = 32 * dpi / 96f; }
+        else cell = Math.Max(w, h);
+        float k = cfg.PointerScale * RealPointerSize(dpi) / cell;
+        string key = cell + "x" + k + "@" + dpi;
+        if (sizeLogKey != key)
         {
-            // Some cursors come back at 96-DPI size; scale them up to the monitor's cursor size.
-            int want = GetSystemMetricsForDpi(13 /*SM_CXCURSOR*/, dpi), f = want > 0 ? (int)Math.Round((double)want / w) : 1;
-            if (f >= 2) { px = Scale(px, w, h, f); w *= f; h *= f; x *= f; y *= f; }
+            sizeLogKey = key;
+            Log("pointer: Windows draws " + RealPointerSize(dpi) + " px at " + dpi + " dpi; cursor bitmap " + cell + " px; drawn at " + Math.Round(cell * k) + " px (PointerScale " + cfg.PointerScale + ")");
         }
-        if (Math.Abs(cfg.PointerScale - 1) > 0.01f) px = ScaleSmooth(px, ref w, ref h, ref x, ref y, cfg.PointerScale);
-        spr = src = px; sw = w; sh = h; hx = x; hy = y;
-        // characteristic length = farthest opaque pixel from the hotspot; drips hang off the lowest edges
-        L = 1; anchors.Clear(); anchorWeights.Clear();
-        bx0 = w; bx1 = 0; by0 = h; by1 = 0;
-        for (int cy = 0; cy < h; cy++) for (int cx = 0; cx < w; cx++)
-            if (px[cy * w + cx] != 0) { bx0 = Math.Min(bx0, cx); bx1 = Math.Max(bx1, cx + 1); by0 = Math.Min(by0, cy); by1 = Math.Max(by1, cy + 1); }
-        for (int cx = 0; cx < w; cx++)
-        {
-            int bottom = -1;
-            for (int cy = 0; cy < h; cy++)
-                if (((uint)px[cy * w + cx] >> 24) > 140)
-                {
-                    bottom = cy;
-                    L = Math.Max(L, (float)Math.Sqrt((cx - x) * (cx - x) + (cy - y) * (cy - y)));
-                }
-            if (bottom < 0) continue;
-            anchors.Add(new PointF(cx + 0.5f, bottom + 0.5f - 1.2f * scale));
-            anchorWeights.Add((float)Math.Pow(Math.Max(0.05, (bottom - y + 1.0) / h), 6));
-        }
-        maxBend = 0.6f * L * Math.Min(cfg.BendStrength, 2f);
-        margin = (int)Math.Ceiling((cfg.Bend ? maxBend * 1.3f : 0) + (cfg.Drips ? 8 * DripRadius() : 0)) + 2
-                 + (cfg.Shadow ? ShadowOff() + 2 * ShadowRad() + 2 : 0);
-        frame = new int[(sw + 2 * margin) * (sh + 2 * margin)];
-        cursorLayer.Ensure(sw + 2 * margin, sh + 2 * margin);
+        R.cfg = cfg;
+        R.Load(px, w, h, x, y, k, dpi / 96f, cfg.PointerScale * RealPointerSize(dpi) / 32f, mag.Ok, hCursor == arrowCursor);
+        cursorLayer.Ensure(R.W, R.H);
         hanging.Clear();
         deformedOnScreen = true;
-        glassOn = cfg.Glass && mag.Ok;
-        if (glassOn) BuildGlass();
+    }
+    static string sizeLogKey;
+
+    // Scale a cursor bitmap by k: whole-number part with nearest neighbour (keeps it crisp), the rest smoothly.
+    public static void PrepareSprite(ref int[] px, ref int w, ref int h, ref int x, ref int y, float k)
+    {
+        int f = (int)Math.Floor(k + 0.02f);
+        if (f >= 2) { px = Scale(px, w, h, f); w *= f; h *= f; x *= f; y *= f; k /= f; }
+        if (Math.Abs(k - 1) > 0.01f) px = ScaleSmooth(px, ref w, ref h, ref x, ref y, k);
+    }
+
+    // The on-screen size of the real Windows pointer: the user's pointer size (Settings > Accessibility
+    // > Mouse pointer, stored as CursorBaseSize, 32 by default) scaled by the monitor DPI.
+    static int baseSize;
+    public static float RealPointerSize(uint dpi)
+    {
+        if (baseSize == 0)
+        {
+            baseSize = 32;
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\Cursors"))
+                {
+                    object v = key == null ? null : key.GetValue("CursorBaseSize");
+                    if (v is int && (int)v >= 16 && (int)v <= 512) baseSize = (int)v;
+                }
+            }
+            catch { }
+        }
+        return baseSize * dpi / 96f;
     }
 
     // Bilinear resize of a premultiplied sprite; the hotspot pixel maps exactly (dst = src * k).
-    static int[] ScaleSmooth(int[] px, ref int w, ref int h, ref int x, ref int y, float k)
+    public static int[] ScaleSmooth(int[] px, ref int w, ref int h, ref int x, ref int y, float k)
     {
         int nw = Math.Max(1, (int)Math.Round(w * k)), nh = Math.Max(1, (int)Math.Round(h * k));
         var o = new int[nw * nh];
@@ -501,152 +520,6 @@ class BlobbyMouse : Native
         return o;
     }
 
-    // Glass: treat the shape as a thick lens. A distance-to-edge field gives a rounded dome
-    // (steep at the rim, flat in the middle); its slope sets how far each pixel looks sideways
-    // into the background (refraction, slightly different per colour channel), and its normal
-    // gives a top-left specular highlight and darker edges. A thin dark rim + light inner line
-    // keep the outline readable on any background. Per frame this is just table lookups.
-    static void BuildGlass()
-    {
-        int w = sw, h = sh, n = w * h;
-        var d = new float[n];
-        const float INF = 1e6f, D2 = 1.41421f;
-        for (int i = 0; i < n; i++) d[i] = ((uint)spr[i] >> 24) >= 128 ? INF : 0;
-        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)       // chamfer distance, forward pass
-        {
-            int i = y * w + x; if (d[i] == 0) continue;
-            float v = d[i];
-            v = Math.Min(v, (x > 0 ? d[i - 1] : 0) + 1); v = Math.Min(v, (y > 0 ? d[i - w] : 0) + 1);
-            v = Math.Min(v, (x > 0 && y > 0 ? d[i - w - 1] : 0) + D2); v = Math.Min(v, (x < w - 1 && y > 0 ? d[i - w + 1] : 0) + D2);
-            d[i] = v;
-        }
-        for (int y = h - 1; y >= 0; y--) for (int x = w - 1; x >= 0; x--) // backward pass
-        {
-            int i = y * w + x; if (d[i] == 0) continue;
-            float v = d[i];
-            v = Math.Min(v, (x < w - 1 ? d[i + 1] : 0) + 1); v = Math.Min(v, (y < h - 1 ? d[i + w] : 0) + 1);
-            v = Math.Min(v, (x < w - 1 && y < h - 1 ? d[i + w + 1] : 0) + D2); v = Math.Min(v, (x > 0 && y < h - 1 ? d[i + w - 1] : 0) + D2);
-            d[i] = v;
-        }
-        float R = 1;
-        for (int i = 0; i < n; i++) R = Math.Max(R, d[i]);
-        R = Math.Min(R, 12 * scale * cfg.PointerScale);
-        R = Math.Max(1.5f, R * cfg.GlassBevel);                       // bevel width: flat top beyond it
-        var hgt = new float[n];
-        for (int i = 0; i < n; i++)
-        {
-            float u = 1 - Math.Min(d[i] / R, 1);
-            hgt[i] = d[i] > 0 ? R * (float)Math.Sqrt(1 - u * u) : 0;
-        }
-        var hs = new float[n];                                        // 3x3 blur for smooth normals
-        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
-        {
-            float s = 0; int c = 0;
-            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
-            {
-                int xx = x + dx, yy = y + dy;
-                if (xx >= 0 && yy >= 0 && xx < w && yy < h) { s += hgt[yy * w + xx]; c++; }
-            }
-            hs[y * w + x] = s / c;
-        }
-        float k = 3.5f * scale * cfg.PointerScale / 2 * cfg.GlassStrength, rim = Math.Max(1f, 0.6f * scale * cfg.PointerScale);
-        float lx = -0.5f, ly = -0.7f, lz = 1f, ll = (float)Math.Sqrt(lx * lx + ly * ly + lz * lz);
-        float hx_ = lx / ll, hy_ = ly / ll, hz_ = lz / ll + 1, hl = (float)Math.Sqrt(hx_ * hx_ + hy_ * hy_ + hz_ * hz_);
-        hx_ /= hl; hy_ /= hl; hz_ /= hl;
-        Color tint = cfg.GlassTint; float ta = cfg.GlassTintAmount;
-        var idx = new List<int>();
-        for (int i = 0; i < n; i++) if (((uint)spr[i] >> 24) > 0) idx.Add(i);
-        int m = idx.Count;
-        gIdx = idx.ToArray(); gOff = new int[m * 6]; gMul = new int[m]; gAdd = new int[m * 3]; gCov = new int[m]; gBend = new float[m];
-        maxOff = 1;
-        for (int j = 0; j < m; j++)
-        {
-            int i = gIdx[j], x = i % w, y = i / w;
-            float gx = ((x < w - 1 ? hs[i + 1] : 0) - (x > 0 ? hs[i - 1] : 0)) / 2;
-            float gy = ((y < h - 1 ? hs[i + w] : 0) - (y > 0 ? hs[i - w] : 0)) / 2;
-            float gm = (float)Math.Sqrt(gx * gx + gy * gy);
-            if (gm > 3) { gx *= 3 / gm; gy *= 3 / gm; }
-            for (int ch = 0; ch < 3; ch++)                            // R, G, B refract slightly differently
-            {
-                float disp = k * (1 + 0.12f * ch);
-                int ox = (int)Math.Round(-gx * disp), oy = (int)Math.Round(-gy * disp);
-                gOff[j * 6 + ch * 2] = ox; gOff[j * 6 + ch * 2 + 1] = oy;
-                maxOff = Math.Max(maxOff, Math.Max(Math.Abs(ox), Math.Abs(oy)));
-            }
-            float nx = -gx, ny = -gy, nz = 1, nl = (float)Math.Sqrt(nx * nx + ny * ny + nz * nz);
-            nx /= nl; ny /= nl; nz /= nl;
-            float ndh = Math.Max(0, nx * hx_ + ny * hy_ + nz * hz_);
-            float spec = 0.85f * (float)Math.Pow(ndh, 50) + 0.12f * (float)Math.Pow(ndh, 6);
-            float mul = (1 - ta) * (1 - 0.35f * (1 - nz));            // darker towards the steep rim
-            float ar = tint.R * ta + 255 * spec, ag = tint.G * ta + 255 * spec, ab = tint.B * ta + 255 * spec;
-            float dd = d[i];
-            float ol = cfg.GlassOutline;
-            if (dd <= rim) { float f = 1 - 0.88f * ol; mul *= f; ar = ar * f + 8 * ol; ag = ag * f + 8 * ol; ab = ab * f + 12 * ol; }   // dark outline
-            else if (dd <= rim * 2.2f) { float f = 1 - 0.45f * ol; mul *= f; ar = ar * f + 115 * ol; ag = ag * f + 115 * ol; ab = ab * f + 115 * ol; } // light inner line
-            gMul[j] = (int)(mul * 256);
-            gAdd[j * 3] = (int)ar; gAdd[j * 3 + 1] = (int)ag; gAdd[j * 3 + 2] = (int)ab;
-            gCov[j] = (int)((uint)spr[i] >> 24);
-            gBend[j] = Bendiness(x - hx, y - hy);
-        }
-        glassImg = new int[n];
-        src = glassImg;
-    }
-
-    // Fill glassImg from the captured background (cap covers the window rect grown by maxOff).
-    static int[] frostBuf, frostTmp; static bool frostOn;
-    // Frosted glass: box-blur the captured background (2 passes per axis ~ gaussian) in place.
-    static void Frost()
-    {
-        int rad = (int)Math.Round(cfg.GlassFrost * 2f * scale);
-        if (rad < 1 || cap == null) return;
-        int w = capW, h = capH, n = w * h;
-        if (frostBuf == null || frostBuf.Length < n) { frostBuf = new int[n]; frostTmp = new int[n]; }
-        Array.Copy(cap, frostBuf, n);
-        for (int pass = 0; pass < 2; pass++)
-        {
-            BoxLine(frostBuf, frostTmp, w, h, rad, 1, w);   // horizontal
-            BoxLine(frostTmp, frostBuf, h, w, rad, w, 1);   // vertical
-        }
-    }
-    // Blur `len`-long lines (stride `step`), `lines` of them (spaced `lineStep`), src -> dst.
-    static void BoxLine(int[] a, int[] o, int len, int lines, int rad, int step, int lineStep)
-    {
-        int win = rad * 2 + 1;
-        for (int l = 0; l < lines; l++)
-        {
-            int b0 = l * lineStep, sr = 0, sg = 0, sb = 0;
-            for (int k = -rad; k <= rad; k++)
-            {
-                int px = a[b0 + Math.Min(len - 1, Math.Max(0, k)) * step];
-                sr += (px >> 16) & 255; sg += (px >> 8) & 255; sb += px & 255;
-            }
-            for (int i = 0; i < len; i++)
-            {
-                o[b0 + i * step] = ((sr / win) << 16) | ((sg / win) << 8) | (sb / win);
-                int pa = a[b0 + Math.Min(len - 1, i + rad + 1) * step], pr = a[b0 + Math.Max(0, i - rad) * step];
-                sr += ((pa >> 16) & 255) - ((pr >> 16) & 255); sg += ((pa >> 8) & 255) - ((pr >> 8) & 255); sb += (pa & 255) - (pr & 255);
-            }
-        }
-    }
-
-    static void ComposeGlass(int offX, int offY)
-    {
-        int w = sw, baseX = margin + offX, baseY = margin + offY;
-        bool frosted = (int)Math.Round(cfg.GlassFrost * 2f * scale) >= 1;
-        frostOn = frosted; if (frosted) Frost();
-        for (int j = 0; j < gIdx.Length; j++)
-        {
-            int i = gIdx[j], x = i % w + baseX, y = i / w + baseY;
-            if (bendX != 0 || bendY != 0) { float s = gBend[j]; x += (int)Math.Round(bendX * s); y += (int)Math.Round(bendY * s); }
-            int o = j * 6, mul = gMul[j], cov = gCov[j];
-            int r = (CapPx(x + gOff[o], y + gOff[o + 1]) >> 16) & 255;
-            int g = (CapPx(x + gOff[o + 2], y + gOff[o + 3]) >> 8) & 255;
-            int b = CapPx(x + gOff[o + 4], y + gOff[o + 5]) & 255;
-            r = Math.Min(255, (r * mul >> 8) + gAdd[j * 3]); g = Math.Min(255, (g * mul >> 8) + gAdd[j * 3 + 1]); b = Math.Min(255, (b * mul >> 8) + gAdd[j * 3 + 2]);
-            glassImg[i] = (cov << 24) | ((r * cov / 255) << 16) | ((g * cov / 255) << 8) | (b * cov / 255);
-        }
-    }
-
     // BLOBBYMOUSE_DUMP=<folder>: once a second save the captured background (for checking that
     // the overlay never appears in its own capture).
     static readonly string dumpDir = Environment.GetEnvironmentVariable("BLOBBYMOUSE_DUMP");
@@ -657,21 +530,16 @@ class BlobbyMouse : Native
         lastDump = Environment.TickCount;
         try
         {
+            int capW = R.capW, capH = R.capH;
             using (var b = new Bitmap(capW, capH, PixelFormat.Format32bppRgb))
             {
                 var data = b.LockBits(new Rectangle(0, 0, capW, capH), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
-                Marshal.Copy(cap, 0, data.Scan0, capW * capH);
+                Marshal.Copy(R.cap, 0, data.Scan0, capW * capH);
                 b.UnlockBits(data);
-                b.Save(Path.Combine(dumpDir, string.Format("cap_{0:D3}_{1}_{2}.png", dumpN++, capX, capY)));
+                b.Save(Path.Combine(dumpDir, string.Format("cap_{0:D3}_{1}_{2}.png", dumpN++, R.capX, R.capY)));
             }
         }
         catch { }
-    }
-
-    static int CapPx(int x, int y)
-    {
-        x = x < 0 ? 0 : x >= capW ? capW - 1 : x; y = y < 0 ? 0 : y >= capH ? capH - 1 : y;
-        return (frostOn && frostBuf != null && frostBuf.Length >= capW * capH ? frostBuf : cap)[y * capW + x];
     }
 
     static void UpdateExclusions()
@@ -683,46 +551,25 @@ class BlobbyMouse : Native
         mag.Exclude(list.ToArray());
     }
 
-    static float DripRadius() { return 4.2f * scale * cfg.DripSize; }
-
-    // displacement factor: 0 at the hotspot (tip never moves), growing with distance squared
-    static float Bendiness(float u, float v) { return Math.Min((u * u + v * v) / (L * L), 2.25f); }
+    static float DripRadius() { return R.DripRadius(); }
 
     static void RenderCursor(int wx, int wy)
     {
-        int W = sw + 2 * margin, H = sh + 2 * margin;
-        src = spr;
-        if (glassOn)
+        bool have = false;
+        if (R.glassOn)
         {
             // background under the window (+ refraction reach, + a lead while moving), captured with
-            // our own windows excluded on the capture thread; use the newest finished frame
+            // our own windows excluded on the capture thread; use the newest finished frame. The size
+            // is constant per shape (the capture window is only rebuilt when it changes).
             bool moving = lastT - lastMoveT < 0.2;
-            int lead = (int)(48 * scale), pad = maxOff + lead;   // constant size: the capture window is only rebuilt when the shape changes
-            mag.Request(wx - pad, wy - pad, W + 2 * pad, H + 2 * pad, moving ? 8 : 70);
-            capSeq = mag.Latest(capSeq, ref cap, out capX, out capY, out capW, out capH);
-            if (capSeq >= 0) { ComposeGlass(wx - capX, wy - capY); src = glassImg; DebugDump(); }
+            int lead = (int)(48 * R.scale), pad = R.maxOffBound + lead;
+            mag.Request(wx - pad, wy - pad, R.W + 2 * pad, R.H + 2 * pad, moving ? 8 : 70);
+            capSeq = mag.Latest(capSeq, ref R.cap, out R.capX, out R.capY, out R.capW, out R.capH);
+            have = capSeq >= 0;
         }
-        Array.Clear(frame, 0, frame.Length);
-        if (bendX == 0 && bendY == 0)
-            for (int y = 0; y < sh; y++) Array.Copy(src, y * sw, frame, (y + margin) * W + margin, sw);
-        else
-        {
-            // only visit output pixels the displaced sprite can reach
-            float smax = 0;
-            foreach (var px in new[] { bx0, bx1 }) foreach (var py in new[] { by0, by1 }) smax = Math.Max(smax, Bendiness(px - hx, py - hy));
-            float dx = bendX * smax, dy = bendY * smax;
-            int x0 = Math.Max(0, (int)(bx0 + Math.Min(0, dx)) + margin - 2), x1 = Math.Min(W, (int)(bx1 + Math.Max(0, dx)) + margin + 3);
-            int y0 = Math.Max(0, (int)(by0 + Math.Min(0, dy)) + margin - 2), y1 = Math.Min(H, (int)(by1 + Math.Max(0, dy)) + margin + 3);
-            for (int oy = y0; oy < y1; oy++) for (int ox = x0; ox < x1; ox++)
-            {
-                // inverse map: src = out - bend * s(src), two fixed-point iterations
-                float u = ox - margin - hx, v = oy - margin - hy, su = u, sv = v;
-                for (int it = 0; it < 2; it++) { float s = Bendiness(su, sv); su = u - bendX * s; sv = v - bendY * s; }
-                frame[oy * W + ox] = Sample(su + hx, sv + hy);
-            }
-        }
-        if (cfg.Shadow) AddShadow(W, H);
-        Marshal.Copy(frame, 0, cursorLayer.Bits, frame.Length);
+        R.Render(wx - R.capX, wy - R.capY, have);
+        if (have) DebugDump();
+        Marshal.Copy(R.frame, 0, cursorLayer.Bits, R.frame.Length);
         if (hanging.Count > 0)
         {
             var g = cursorLayer.G;
@@ -731,66 +578,13 @@ class BlobbyMouse : Native
                 float p = d.P, r, neck;
                 if (p < 0.6f) { float e = p / 0.6f; r = d.R * e * (2 - e); neck = 0.35f * r; }
                 else { float e = (p - 0.6f) / 0.4f; r = d.R; neck = r * (0.35f + 2.4f * e * e); }
-                PointF a = Displace(d.A), c = Displace(new PointF(d.A.X, d.A.Y + neck + r));
+                PointF a = R.Displace(d.A), c = R.Displace(new PointF(d.A.X, d.A.Y + neck + r));
                 DrawDrop(g, a.X + margin, a.Y + margin, c.X + margin, c.Y + margin, r, r);
             }
             g.Flush();
         }
     }
 
-    // Soft drop shadow: the frame's own alpha (so it follows the bend), shifted down-right,
-    // box-blurred twice (~gaussian) and composited black *behind* the pointer.
-    static int[] shBuf, shTmp;
-    static int ShadowOff() { return (int)Math.Round(cfg.ShadowOffset * scale); }
-    static int ShadowRad() { return Math.Max(1, (int)Math.Round(cfg.ShadowBlur * scale)); }
-    static void AddShadow(int W, int H)
-    {
-        int n = W * H, off = ShadowOff(), rad = ShadowRad();
-        if (shBuf == null || shBuf.Length != n) { shBuf = new int[n]; shTmp = new int[n]; }
-        Array.Clear(shBuf, 0, n);
-        for (int y = 0; y + off < H; y++) for (int x = 0; x + off < W; x++)
-            shBuf[(y + off) * W + x + off] = (int)((uint)frame[y * W + x] >> 24);
-        for (int pass = 0; pass < 2; pass++)
-        {
-            BoxLine(shBuf, shTmp, W, H, rad, 1, W);
-            BoxLine(shTmp, shBuf, H, W, rad, W, 1);
-        }
-        int op = (int)(cfg.ShadowOpacity * 256);
-        for (int i = 0; i < n; i++)
-        {
-            int sa = ((shBuf[i] & 255) * op) >> 8;
-            if (sa == 0) continue;
-            int px = frame[i], a = (int)((uint)px >> 24);
-            if (a == 255) continue;
-            int na = a + sa * (255 - a) / 255;
-            frame[i] = (na << 24) | (px & 0xFFFFFF);
-        }
-    }
-
-    static PointF Displace(PointF p)
-    {
-        float s = Bendiness(p.X - hx, p.Y - hy);
-        return new PointF(p.X + bendX * s, p.Y + bendY * s);
-    }
-
-    static int Sample(float x, float y)
-    {
-        if (x <= -1 || y <= -1 || x >= sw || y >= sh) return 0;
-        int x0 = (int)Math.Floor(x), y0 = (int)Math.Floor(y);
-        float fx = x - x0, fy = y - y0;
-        uint p00 = Px(x0, y0), p10 = Px(x0 + 1, y0), p01 = Px(x0, y0 + 1), p11 = Px(x0 + 1, y0 + 1);
-        if ((p00 | p10 | p01 | p11) == 0) return 0;
-        float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
-        uint res = 0;
-        for (int sh8 = 0; sh8 < 32; sh8 += 8)
-        {
-            float c = ((p00 >> sh8) & 255) * w00 + ((p10 >> sh8) & 255) * w10 + ((p01 >> sh8) & 255) * w01 + ((p11 >> sh8) & 255) * w11;
-            res |= (uint)Math.Min(255, (int)(c + 0.5f)) << sh8;
-        }
-        return (int)res;
-    }
-
-    static uint Px(int x, int y) { return (x < 0 || y < 0 || x >= sw || y >= sh) ? 0 : (uint)src[y * sw + x]; }
 
     // ---- drips ----------------------------------------------------------------------------
     static void UpdateDrips(double t, float dt, float speed)
@@ -814,7 +608,7 @@ class BlobbyMouse : Native
             if (d.P < 1) continue;
             hanging.RemoveAt(i);
             // detach: from now on it lives in screen space in its own small window
-            PointF c = Displace(new PointF(d.A.X, d.A.Y + 2.75f * d.R + d.R));
+            PointF c = R.Displace(new PointF(d.A.X, d.A.Y + 2.75f * d.R + d.R));
             var f = new Falling
             {
                 X = lastPt.X - hx + c.X, Y = lastPt.Y - hy + c.Y, VX = velX * 0.25f, VY = Math.Max(velY * 0.25f, 60 * scale), R = d.R,
@@ -912,7 +706,7 @@ class BlobbyMouse : Native
 
     // ---- cursor shape extraction ----------------------------------------------------------
     // Returns premultiplied BGRA pixels of the real cursor, or null if it can't be drawn.
-    static int[] CursorPixels(IntPtr hCursor, out int w, out int h, out int hx, out int hy)
+    public static int[] CursorPixels(IntPtr hCursor, out int w, out int h, out int hx, out int hy)
     {
         w = h = hx = hy = 0;
         ICONINFO ii;
@@ -976,7 +770,7 @@ class BlobbyMouse : Native
         }
     }
 
-    static int[] Scale(int[] px, int w, int h, int f)
+    public static int[] Scale(int[] px, int w, int h, int f)
     {
         var o = new int[w * h * f * f];
         for (int y = 0; y < h * f; y++) for (int x = 0; x < w * f; x++) o[y * w * f + x] = px[(y / f) * w + x / f];
@@ -1004,7 +798,7 @@ class BlobbyMouse : Native
     }
 
     // Fallback: white arrow with a black outline, sized for the monitor DPI.
-    static int[] ArrowPixels(uint dpi, out int w, out int h, out int hx, out int hy)
+    public static int[] ArrowPixels(uint dpi, out int w, out int h, out int hx, out int hy)
     {
         float k = dpi / 96f, pad = 2;
         var pts = new[] { new PointF(0, 0), new PointF(0, 17), new PointF(4, 13), new PointF(7, 19.5f),
@@ -1052,7 +846,12 @@ class BlobbyMouse : Native
             case 0x0084: return new IntPtr(-1);            // WM_NCHITTEST -> HTTRANSPARENT
             case 0x0021: return new IntPtr(3);             // WM_MOUSEACTIVATE -> MA_NOACTIVATE
             case 0x007E: case 0x02E0: spriteCursor = new IntPtr(-1); break; // display / DPI change: re-render
-            case 0x0312: if (w.ToInt32() == 1) Toggle(); return IntPtr.Zero;           // WM_HOTKEY
+            case 0x0312: if (w.ToInt32() == 1 && !Ui.RecordingHotkey) Toggle(); return IntPtr.Zero;  // WM_HOTKEY
+            case CmdToggle: Toggle(); return IntPtr.Zero;
+            case CmdSettings: Ui.ShowSettings(); return IntPtr.Zero;
+            case CmdAutomatic: if (manualOn) Toggle(); return IntPtr.Zero;
+            case CmdRestore: if (manualOn) Toggle(); SysCursors.Restore(); spriteCursor = new IntPtr(-1); return IntPtr.Zero;
+            case 0x001A: baseSize = 0; spriteCursor = new IntPtr(-1); break;          // WM_SETTINGCHANGE (pointer size)
             case 0x0016: if (w != IntPtr.Zero) SysCursors.Restore(); return IntPtr.Zero; // WM_ENDSESSION
             case 0x0010: if (cursorLayer != null && h == cursorLayer.Hwnd) DestroyWindow(h); return IntPtr.Zero;
             case 0x0002: if (cursorLayer != null && h == cursorLayer.Hwnd) { SysCursors.Restore(); PostQuitMessage(0); } return IntPtr.Zero;
@@ -1271,7 +1070,8 @@ class SysCursors : Native
 // Settings from BlobbyMouse.ini (key = value). Written with defaults if missing; re-read when it changes.
 class Config
 {
-    public bool Shadow = true, Bend = true, Drips = false, Glass = true, HideSystemCursorInParsec = false;
+    public bool Shadow = true, Bend = true, Drips = false, Glass = true, HideSystemCursorInParsec = false, Pointy = false, PointyReturn = false;
+    public float PointyReturnSeconds = 0.8f;
     public string Hotkey = "Ctrl+Alt+M";
     public float PointerScale = 2, GlassStrength = 2.2f, GlassTintAmount = 0.08f, GlassOutline = 0.35f, GlassBevel = 0.35f, GlassFrost = 0.6f, ShadowOpacity = 0.35f, ShadowBlur = 4f, ShadowOffset = 3f;
     public Color GlassTint = Color.FromArgb(0xD8, 0xF0, 0xFF);
@@ -1279,6 +1079,11 @@ class Config
     public int MaxDrips = 10;
     public Color DripColor = Color.FromArgb(0xB0, 0x00, 0x1A);
     string path; DateTime stamp;
+    public string Path { get { return path; } }
+    public DateTime Stamp { get { return stamp; } }
+    // a Config read from an existing file (missing keys keep their defaults); no file is written
+    public static Config FromFile(string p) { var c = new Config(); c.path = p; c.Read(); return c; }
+    public Config Clone() { var c = (Config)MemberwiseClone(); return c; }
 
     const string Defaults =
 @"; BlobbyMouse settings - saved changes apply within a second.
@@ -1312,6 +1117,11 @@ GlassTintAmount = 0.08
 Bend = 1
 ; 0.2 (subtle) .. 2 (very floppy)
 BendStrength = 1.0
+; Pointy mode: the arrow is towed by its tip and swings round to point where it is going.
+Pointy = 0
+; ease back upright when the pointer stops (0 = keep the last angle), after this many seconds
+PointyReturn = 0
+PointyReturnSeconds = 0.8
 ; Liquid drips that form under the pointer, fall and splat.
 Drips = 0
 ; #RRGGBB or a colour name (e.g. #B0001A deep red, #39FF14 slime green)
@@ -1366,6 +1176,9 @@ MaxDrips = 10
                     case "maxdrips": if (num) MaxDrips = (int)Clamp(f, 0, 40); break;
                     case "hotkey": if (v.Length > 0) Hotkey = v; break;
                     case "hidesystemcursorinparsec": HideSystemCursorInParsec = v != "0" && v.ToLowerInvariant() != "false" && v.ToLowerInvariant() != "off"; break;
+                    case "pointy": Pointy = v != "0" && v.ToLowerInvariant() != "false" && v.ToLowerInvariant() != "off"; break;
+                    case "pointyreturn": PointyReturn = v != "0" && v.ToLowerInvariant() != "false" && v.ToLowerInvariant() != "off"; break;
+                    case "pointyreturnseconds": if (num) PointyReturnSeconds = Clamp(f, 0, 10); break;
                     case "glass": Glass = v != "0" && v.ToLowerInvariant() != "false" && v.ToLowerInvariant() != "off"; break;
                     case "pointerscale": if (num) PointerScale = Clamp(f, 0.5f, 4); break;
                     case "glassstrength": if (num) GlassStrength = Clamp(f, 0, 5); break;

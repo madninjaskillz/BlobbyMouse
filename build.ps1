@@ -19,11 +19,12 @@ $pf    = Join-Path $env:ProgramFiles 'BlobbyMouse'        # the signed uiAccess 
 $csc   = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'   # in-box .NET Framework 4.x compiler
 New-Item -ItemType Directory -Force $build, $data | Out-Null
 
-# 1. compile the overlay (with the uiAccess manifest) and the small launcher
+# 1. compile the overlay + tray/settings UI (with the uiAccess manifest) and the small launcher
 & $csc /nologo /target:winexe /optimize+ /unsafe /r:System.Drawing.dll /r:System.Windows.Forms.dll `
-    "/win32manifest:$src\BlobbyMouse.manifest" "/out:$build\BlobbyMouse.exe" "$src\BlobbyMouse.cs"
+    "/win32manifest:$src\BlobbyMouse.manifest" "/win32icon:$src\BlobbyMouse.ico" "/out:$build\BlobbyMouse.exe" `
+    "$src\BlobbyMouse.cs" "$src\Renderer.cs" "$src\Ui.cs"
 if ($LASTEXITCODE) { throw "BlobbyMouse.cs failed to compile" }
-& $csc /nologo /target:winexe /optimize+ "/out:$build\Launcher.exe" "$src\BlobbyMouseLauncher.cs"
+& $csc /nologo /target:winexe /optimize+ "/win32icon:$src\BlobbyMouse.ico" "/out:$build\Launcher.exe" "$src\BlobbyMouseLauncher.cs"
 if ($LASTEXITCODE) { throw "BlobbyMouseLauncher.cs failed to compile" }
 
 # 2. sign with the code-signing certificate (create it on first use)

@@ -20,10 +20,15 @@ Parsec guest is connected it draws automatically; the rest of the time it stays 
 - **Soft drop shadow**.
 - **Jelly bend**: the pointer body lags and wobbles behind fast motion on a spring; the tip always stays
   exactly on the hotspot, so clicking is unaffected.
+- **Pointy mode** (off by default): the arrow behaves as if it's towed by its tip. The body swings
+  round behind the motion with a little overshoot, so it points where it's going. It can either hold
+  its last angle or ease back upright after a delay. Only the standard arrow turns; I-beams, hands and
+  resize cursors stay as they are.
 - **Drips** (off by default): liquid drips form under the pointer, fall and splat.
-- **Ctrl+Alt+M** toggles manual mode: the glass pointer is drawn whether or not Parsec is connected,
-  and the normal Windows pointer is hidden. Press again to go back to automatic.
-- Settings in an ini file that is **reloaded live** when saved.
+- **Ctrl+Alt+M** (configurable) toggles manual mode: the glass pointer is drawn whether or not Parsec
+  is connected, and the normal Windows pointer is hidden. Press again to go back to automatic.
+- **Tray icon and settings window** with a live preview; every setting applies instantly.
+- Settings live in an ini file, which is **reloaded live** when saved (hand edits are kept).
 - Per-monitor DPI aware; low overhead (well under 1% of a core when idle, a few % while moving).
 
 ## How it works
@@ -69,7 +74,8 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 On the first run `build.ps1`:
 
-1. compiles `BlobbyMouse.cs` (with the uiAccess manifest) and the small `BlobbyMouseLauncher.cs`;
+1. compiles `BlobbyMouse.cs`, `Renderer.cs` and `Ui.cs` (with the uiAccess manifest and `BlobbyMouse.ico`),
+   and the small `BlobbyMouseLauncher.cs`;
 2. creates a code-signing certificate **"CN=BlobbyMouse Local Code Signing"** in your personal store
    (`Cert:\CurrentUser\My`, 10 years, private key **non-exportable**) and signs the exe with it
    (timestamped when the timestamp server is reachable);
@@ -103,6 +109,7 @@ after building. The installed exe keeps working until you rebuild.
 | `BlobbyMouse.exe --always` | draw regardless of Parsec (testing) |
 | `BlobbyMouse.exe --exit` | close the running instance |
 | `%LOCALAPPDATA%\BlobbyMouse\BlobbyMouse.exe --restore` | **emergency: bring the Windows pointer back** |
+| `BlobbyMouse.exe --settings` | open the settings window (of the running instance) |
 | **Ctrl+Alt+M** | toggle manual mode (glass pointer on and Windows pointer hidden / back to automatic) |
 
 The launcher in `%LOCALAPPDATA%\BlobbyMouse\` is a tiny unsigned helper: `--restore` and `--watchdog`
@@ -126,16 +133,53 @@ we could think of:
 If the hotkey is already registered by another app, BlobbyMouse falls back to a low-level keyboard hook
 for it (logged in `BlobbyMouse.log`).
 
+## Tray icon and settings window
+
+![Settings window (dark theme)](docs/settings.png)
+
+The tray icon's tooltip shows the state: *automatic (Parsec idle)*, *automatic (Parsec connected)*
+or *manual (glass pointer on)*.
+
+- **Left-click** toggles manual mode (same as the hotkey). **Double-click** opens Settings.
+- **Right-click** menu:
+  - *Glass pointer on (manual)* and *Automatic (Parsec) mode*;
+  - *Pointy mode*;
+  - *Settings…*, *Open settings file* and *Restore Windows pointer*;
+  - *Start with Windows*, which adds or removes the Startup-folder shortcut;
+  - *About / GitHub* and *Exit*. Exit restores the Windows pointer.
+
+Windows 11 puts new tray icons in the hidden overflow (^). Drag it onto the taskbar, or switch it on
+under *Settings > Personalization > Taskbar > Other system tray icons*.
+
+The **settings window** (`BlobbyMouse.exe --settings`, or from the tray):
+
+- Every ini key is grouped into General, Glass, Shadow, Motion and Drips, each with a *Reset* link,
+  plus *Reset all to defaults*.
+- Sliders show their value and apply immediately. Dependent controls are disabled while their feature
+  is off.
+- **Hotkey recorder**: click the box and press a combination. It needs at least one of Ctrl, Alt, Shift
+  or Win, and Esc cancels. If another app has already registered that combination, the window says so.
+  BlobbyMouse then catches it with a low-level keyboard hook before that app does, so it overrides it.
+- **Live preview**: the real renderer draws the current style over a sample background, moving in a
+  loop with a pause so you can see bend, Pointy mode and the still glass.
+- It follows the Windows light/dark app theme, including a dark title bar.
+- It edits only the keys you change and keeps your comments and hand edits. Edits made to the file
+  while the window is open show up in it.
+- It's a normal window. The overlay uses the uiAccess band, but the settings window doesn't sit above
+  other apps.
+
+![Pointy mode mid-motion in eight directions (rendered by the real renderer at 200%)](docs/pointy.png)
+
 ## Settings
 
 `%LOCALAPPDATA%\BlobbyMouse\BlobbyMouse.ini` is created with defaults on first run (see
-[`BlobbyMouse.ini`](BlobbyMouse.ini)) and re-read within a second of being saved.
+[`BlobbyMouse.ini`](BlobbyMouse.ini)) and re-read within ~0.1 s of being saved.
 
 | Key | Default | |
 |---|---|---|
 | `Hotkey` | `Ctrl+Alt+M` | toggles manual mode |
 | `HideSystemCursorInParsec` | `0` | also hide the Windows pointer automatically during Parsec sessions |
-| `PointerScale` | `2.0` | size relative to the real pointer (see the note below) |
+| `PointerScale` | `2.0` | size relative to the real Windows pointer as it appears on screen (1 = same size) |
 | `Glass` | `1` | solid refracting glass (0 = plain cursor image) |
 | `GlassStrength` | `2.2` | refraction, 0 (flat) .. 3 (very thick lens) |
 | `GlassOutline` | `0.35` | rim darkness, 0 .. 1 |
@@ -146,6 +190,8 @@ for it (logged in `BlobbyMouse.log`).
 | `ShadowOpacity`, `ShadowBlur`, `ShadowOffset` | `0.35`, `4`, `3` | darkness, blur radius, offset (100%-scale px) |
 | `Bend` | `1` | jelly bend on motion |
 | `BendStrength` | `1.0` | 0.2 (subtle) .. 2 (very floppy) |
+| `Pointy` | `0` | Pointy mode: the arrow is towed by its tip and points where it's going |
+| `PointyReturn`, `PointyReturnSeconds` | `0`, `0.8` | ease back upright this many seconds after stopping (0 = hold the last angle) |
 | `Drips` | `0` | liquid drips |
 | `DripColor`, `DripOpacity` | `#B0001A`, `0.85` | colour (`#RRGGBB` or a name) and opacity |
 | `DripRate`, `DripSize` | `1.0`, `1.0` | drips per second, size multiplier |
@@ -156,9 +202,13 @@ debugging the refraction capture).
 
 ## Limitations
 
-- **PointerScale at high DPI**: the cursor shape Windows hands out is already scaled for the display,
-  and on a 4K screen at 200% the glass pointer comes out about the same size as the normal Windows
-  pointer even with `PointerScale = 2`. Raise it further if you want it bigger.
+- `PointerScale` is measured against the size Windows draws its own pointer: your pointer-size setting
+  (`CursorBaseSize`, 32 by default) times the monitor scale. For example, at 4K/200% `PointerScale = 1`
+  gives a 64 px pointer cell and `2` gives 128 px. If you watch through a Parsec client whose window is
+  smaller than the host's resolution, everything on the host, this pointer included, is shrunk to fit.
+  It can then look smaller than your local pointer.
+- The settings window is laid out for the DPI of the monitor it opens on. Moving it to a monitor with
+  a different scale doesn't re-layout it.
 - Parsec detection relies on the wording of Parsec's host log; a Parsec update that changes it would
   stop automatic mode (manual mode with Ctrl+Alt+M still works).
 - The pointer is not drawn on the secure desktop (UAC / lock screen); Windows doesn't allow it.
