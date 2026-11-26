@@ -24,6 +24,7 @@ class Renderer
     // motion state
     public float bendX, bendY, bendVX, bendVY, angle, angleV, angleTarget;
     double lastAimT = -100;
+    float dirX, dirY;                  // Pointy: smoothed motion vector
     float axis;                        // natural tail->tip direction of the unrotated sprite (radians)
     int angleStep = int.MinValue;
     // unrotated sprite (for Pointy mode: centred on a square canvas so every rotation fits)
@@ -123,11 +124,28 @@ class Renderer
         if (!pointy) return false;
         // towed by the tip: aim the tail->tip axis along the motion (ignoring slow jitter), then a
         // damped spring swings the body there with a little overshoot
-        if (speed > 150 * scale) { angleTarget = Wrap((float)Math.Atan2(velY, velX) - axis); lastAimT = t; }
+        // (smoothing averages the motion vector over up to ~0.35 s so wiggly paths don't flip it)
+        float tau = cfg.PointySmoothing * 0.35f, f = tau > 0 ? 1 - (float)Math.Exp(-dt / tau) : 1;
+        dirX += (velX - dirX) * f; dirY += (velY - dirY) * f;
+        if (speed > cfg.PointyMinSpeed * scale && dirX * dirX + dirY * dirY > 1e-6f)
+        {
+            float dir = (float)Math.Atan2(dirY, dirX) + (cfg.PointyTip == "tail" ? (float)Math.PI : 0);
+            float lim = cfg.PointyMaxAngle * (float)Math.PI / 180;
+            angleTarget = Math.Max(-lim, Math.Min(lim, Wrap(dir - axis) * cfg.PointyAmount));
+            lastAimT = t;
+        }
         else if (cfg.PointyReturn && t - lastAimT > cfg.PointyReturnSeconds) angleTarget = 0;
         float d = Wrap(angleTarget - angle);
-        angleV += (90f * d - 11f * angleV) * dt;
-        angle = Wrap(angle + angleV * dt);
+        // spring: stiffness sets the swing speed (1 = K 90), wobble the damping (0 = critically damped)
+        float Kp = 90f * cfg.PointyStiffness * cfg.PointyStiffness, zeta = 1 - 0.95f * cfg.PointyWobble;
+        float h = Math.Min(dt, 0.4f / (float)Math.Sqrt(Kp));   // keep the integration stable when very stiff
+        for (float done = 0; done < dt - 1e-6f; done += h)
+        {
+            float step = Math.Min(h, dt - done);
+            d = Wrap(angleTarget - angle);
+            angleV += (Kp * d - 2 * zeta * (float)Math.Sqrt(Kp) * angleV) * step;
+            angle = Wrap(angle + angleV * step);
+        }
         if (Math.Abs(d) < 0.002f && Math.Abs(angleV) < 0.02f) angleV = 0;
         int s = StepOf(angle);
         if (s == angleStep) return false;
@@ -135,7 +153,7 @@ class Renderer
         return true;
     }
 
-    public void ResetMotion() { bendX = bendY = bendVX = bendVY = 0; angleV = 0; }
+    public void ResetMotion() { bendX = bendY = bendVX = bendVY = 0; angleV = 0; dirX = dirY = 0; }
 
     void Use(int step)
     {

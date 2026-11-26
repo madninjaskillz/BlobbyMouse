@@ -426,7 +426,7 @@ class SettingsForm : Form
     readonly Dictionary<string, Func<bool>> enabledWhen = new Dictionary<string, Func<bool>>();
     readonly Panel scroll, header, footer;
     readonly List<Card> cards = new List<Card>();
-    Card cGeneral, cGlass, cShadow, cMotion, cDrips, cPreview;
+    Card cGeneral, cGlass, cShadow, cMotion, cPointy, cDrips, cPreview;
     readonly PreviewPanel preview;
     HotkeyRow hotkeyRow;
     readonly System.Windows.Forms.Timer flushTimer, watchTimer;
@@ -445,7 +445,7 @@ class SettingsForm : Form
         AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.CenterScreen;
         var wa = Screen.PrimaryScreen.WorkingArea;
-        ClientSize = new Size(Math.Min((int)(1150 * S), wa.Width - 40), Math.Min((int)(770 * S), wa.Height - 40));
+        ClientSize = new Size(Math.Min((int)(1150 * S), wa.Width - 40), Math.Min((int)(990 * S), wa.Height - 40));
         MinimumSize = new Size((int)(440 * S), (int)(420 * S));
         DoubleBuffered = true;
 
@@ -495,12 +495,23 @@ class SettingsForm : Form
         Slider(cShadow, "Blur", "ShadowBlur", 0.5f, 12, 0.5f, "0.0", " px", "Shadow");
         Slider(cShadow, "Offset", "ShadowOffset", 0, 12, 0.5f, "0.0", " px", "Shadow");
         // Motion
-        cMotion = AddCard("Motion", new[] { "Bend", "BendStrength", "Pointy", "PointyReturn", "PointyReturnSeconds" });
+        cMotion = AddCard("Motion", new[] { "Bend", "BendStrength" });
         Toggle(cMotion, "Jelly bend", "Bend");
         Slider(cMotion, "Bend strength", "BendStrength", 0, 3, 0.05f, "0.00", "", "Bend");
-        Toggle(cMotion, "Pointy mode (arrow follows its tip)", "Pointy");
-        Toggle(cMotion, "Return to upright when stopped", "PointyReturn", "Pointy");
-        Slider(cMotion, "Return delay", "PointyReturnSeconds", 0, 5, 0.05f, "0.00", " s", "Pointy+PointyReturn");
+        // Pointy mode
+        cPointy = AddCard("Pointy mode", new[] { "Pointy", "PointyTip", "PointyShapes", "PointyStiffness", "PointyWobble", "PointyAmount",
+                                                 "PointyMaxAngle", "PointyMinSpeed", "PointySmoothing", "PointyReturn", "PointyReturnSeconds" });
+        Toggle(cPointy, "Pointy mode (arrow follows its tip)", "Pointy");
+        Choice(cPointy, "Leading end", "PointyTip", new[] { "tip", "tail" }, new[] { "Tip", "Tail" }, "Pointy");
+        Choice(cPointy, "Apply to", "PointyShapes", new[] { "arrow", "arrow+hand" }, new[] { "Arrow", "Arrow + hand" }, "Pointy");
+        Slider(cPointy, "Swing speed", "PointyStiffness", 0.2f, 3, 0.05f, "0.00", "×", "Pointy");
+        Slider(cPointy, "Wobble", "PointyWobble", 0, 1, 0.01f, "0.00", "", "Pointy");
+        Slider(cPointy, "Follow amount", "PointyAmount", 0, 1, 0.01f, "0.00", "", "Pointy");
+        Slider(cPointy, "Max turn", "PointyMaxAngle", 0, 180, 5, "0", "°", "Pointy");
+        Slider(cPointy, "Min speed", "PointyMinSpeed", 0, 1000, 10, "0", " px/s", "Pointy");
+        Slider(cPointy, "Smoothing", "PointySmoothing", 0, 1, 0.01f, "0.00", "", "Pointy");
+        Toggle(cPointy, "Return to upright when stopped", "PointyReturn", "Pointy");
+        Slider(cPointy, "Return delay", "PointyReturnSeconds", 0, 5, 0.05f, "0.00", " s", "Pointy+PointyReturn");
         // Drips
         cDrips = AddCard("Drips", new[] { "Drips", "DripColor", "DripOpacity", "DripRate", "DripSize", "IdleDripSeconds", "MaxDrips" });
         Toggle(cDrips, "Liquid drips", "Drips");
@@ -557,6 +568,12 @@ class SettingsForm : Form
         var r = new SliderRow(T, S, label, key) { Min = min, Max = max, Step = step, Fmt = fmt, Suffix = suffix };
         bool isInt = typeof(Config).GetField(key).FieldType == typeof(int);
         r.Changed = v => { if (isInt) Set(key, (int)Math.Round(v)); else Set(key, v); };
+        Track(c, r, dep);
+    }
+    void Choice(Card c, string label, string key, string[] values, string[] labels, string dep = null)
+    {
+        var r = new ChoiceRow(T, S, label, key) { Values = values, Labels = labels };
+        r.Changed = v => Set(key, v);
         Track(c, r, dep);
     }
     void Colour(Card c, string label, string key, string dep = null)
@@ -646,9 +663,9 @@ class SettingsForm : Form
     {
         int W = scroll.ClientSize.Width, gap = (int)(16 * S), pad = (int)(20 * S);
         int cols = W >= 1000 * S ? 3 : W >= 660 * S ? 2 : 1;
-        Card[][] plan = cols == 3 ? new[] { new[] { cGeneral, cGlass }, new[] { cShadow, cDrips }, new[] { cPreview, cMotion } }
-                      : cols == 2 ? new[] { new[] { cPreview, cGeneral, cGlass }, new[] { cMotion, cShadow, cDrips } }
-                      : new[] { new[] { cPreview, cGeneral, cGlass, cShadow, cMotion, cDrips } };
+        Card[][] plan = cols == 3 ? new[] { new[] { cGeneral, cGlass, cMotion }, new[] { cShadow, cPointy }, new[] { cPreview, cDrips } }
+                      : cols == 2 ? new[] { new[] { cPreview, cPointy, cMotion }, new[] { cGeneral, cGlass, cShadow, cDrips } }
+                      : new[] { new[] { cPreview, cGeneral, cGlass, cShadow, cMotion, cPointy, cDrips } };
         int colW = (W - 2 * pad - (cols - 1) * gap) / cols;
         int sx = scroll.AutoScrollPosition.X, sy = scroll.AutoScrollPosition.Y;
         scroll.SuspendLayout();
@@ -879,6 +896,48 @@ class ToggleRow : Row
     protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { Flip(); e.Handled = true; } else base.OnKeyDown(e); }
 }
 
+// Two or three mutually exclusive options as a segmented button (stored as a string value).
+class ChoiceRow : Row
+{
+    public string[] Values, Labels; public string Value = ""; public Action<string> Changed;
+    public ChoiceRow(Theme t, float s, string label, string key) : base(t, s, label, key) { }
+    public override void Load(object v) { Value = Convert.ToString(v, CultureInfo.InvariantCulture); Invalidate(); }
+    RectangleF Box { get { float w = Math.Min(Width * 0.58f, 96 * S * Values.Length), h = 28 * S; return new RectangleF(Width - w - 1, (Height - h) / 2, w, h); } }
+    int Index { get { return Math.Max(0, Array.IndexOf(Values, Value)); } }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = SmoothingMode.AntiAlias;
+        var bx = Box; DrawLabel(g, (int)(bx.X - 10 * S));
+        using (var p = Theme.Round(bx, 6 * S)) using (var pen = new Pen(Enabled ? T.Border : T.Disabled, 1.2f * S)) g.DrawPath(pen, p);
+        float sw = bx.Width / Values.Length;
+        for (int i = 0; i < Values.Length; i++)
+        {
+            var r = new RectangleF(bx.X + i * sw, bx.Y, sw, bx.Height);
+            bool sel = i == Index;
+            if (sel) { var ri = r; ri.Inflate(-2 * S, -2 * S); using (var p = Theme.Round(ri, 4 * S)) using (var b = new SolidBrush(Enabled ? T.Accent : T.Disabled)) g.FillPath(b, p); }
+            TextRenderer.DrawText(g, Labels[i], Font, Rectangle.Round(r), sel ? (Enabled ? T.OnAccent : T.Card) : Fore,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        }
+        FocusRing(g, bx, 6 * S);
+    }
+    void Pick(int i) { i = Math.Max(0, Math.Min(Values.Length - 1, i)); if (Values[i] == Value) return; Value = Values[i]; Invalidate(); if (Changed != null) Changed(Value); }
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        var bx = Box;
+        if (e.Button == MouseButtons.Left && bx.Contains(e.Location)) { Focus(); Pick((int)((e.X - bx.X) / (bx.Width / Values.Length))); }
+        base.OnMouseClick(e);
+    }
+    protected override bool IsInputKey(Keys k) { var c = k & Keys.KeyCode; return c == Keys.Left || c == Keys.Right || base.IsInputKey(k); }
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Left) Pick(Index - 1);
+        else if (e.KeyCode == Keys.Right) Pick(Index + 1);
+        else if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) Pick((Index + 1) % Values.Length);
+        else { base.OnKeyDown(e); return; }
+        e.Handled = true;
+    }
+}
+
 class ColorRow : Row
 {
     public Color Value; public Action<Color> Changed;
@@ -1035,7 +1094,7 @@ class FlatButton : Control
 }
 
 // Draws the pointer exactly as the overlay does (same Renderer), over a sample background, moving in
-// a loop with a pause so bend, Pointy mode and the still glass are all visible.
+// a loop (curves, sharp corners, a wiggle) with a pause so bend, Pointy mode and the still glass are all visible.
 class PreviewPanel : Control
 {
     readonly Theme T; readonly float S;
@@ -1125,9 +1184,8 @@ class PreviewPanel : Control
         float cx = Width * 0.5f, cy = Height * 0.48f, rx = Width * 0.32f, ry = Height * 0.27f, nx, ny;
         if (Animate)
         {
-            double u = t % 8.0;                                     // 6 s of loops, then a 2 s pause
-            double a = u < 6 ? 2 * Math.PI * (u / 3) + 0.5 * Math.Sin(2 * Math.PI * u / 3) : 0;
-            nx = cx + rx * (float)Math.Cos(a); ny = cy + ry * (float)Math.Sin(a);
+            float ux, uy; LoopPos(t % Loop, out ux, out uy);
+            nx = cx + rx * ux; ny = cy + ry * uy;
         }
         else { nx = cx - rx * 0.2f; ny = cy - ry * 0.3f; }
         if (havePos)
@@ -1150,6 +1208,23 @@ class PreviewPanel : Control
         Marshal.Copy(R.frame, 0, data.Scan0, R.frame.Length);
         frameBmp.UnlockBits(data);
         g.DrawImageUnscaled(frameBmp, wx, wy);
+    }
+
+    // The loop: a smooth circle (2 s), a zig-zag with sharp corners (1.5 s; stiffness and wobble show at
+    // each corner), a wiggly sweep (2 s; smoothing and the minimum speed show), then a pause (2.5 s;
+    // the return to upright). Unit coordinates; it starts and ends at (1, 0).
+    public const double Loop = 8;
+    public static void LoopPos(double u, out float x, out float y)
+    {
+        if (u < 2) { double a = Math.PI * u; x = (float)Math.Cos(a); y = (float)Math.Sin(a); return; }
+        if (u < 3.5)
+        {
+            float[] px = { 1, 0.1f, -0.3f, -1 }, py = { 0, -0.95f, 0.95f, 0 };
+            double s = (u - 2) / 0.5; int i = Math.Min(2, (int)s); float f = (float)(s - i);
+            x = px[i] + (px[i + 1] - px[i]) * f; y = py[i] + (py[i + 1] - py[i]) * f; return;
+        }
+        if (u < 5.5) { double s = (u - 3.5) / 2; x = (float)(-1 + 2 * s); y = (float)(0.4 * Math.Sin(2 * Math.PI * 4 * s)); return; }
+        x = 1; y = 0;
     }
 
     protected override void Dispose(bool disposing) { if (disposing) { timer.Dispose(); if (bg != null) bg.Dispose(); if (frameBmp != null) frameBmp.Dispose(); } base.Dispose(disposing); }

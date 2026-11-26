@@ -38,7 +38,7 @@ class BlobbyMouse : Native
     static double lastT, lastMoveT = -100, spawnAcc, lastFxT;
 
     // sprite = the current cursor shape; the Renderer holds everything derived from it
-    static IntPtr spriteCursor = new IntPtr(-1), arrowCursor;
+    static IntPtr spriteCursor = new IntPtr(-1), arrowCursor, handCursor;
     static uint spriteDpi;
     static readonly Renderer R = new Renderer();
     static float scale { get { return R.scale; } }
@@ -99,6 +99,7 @@ class BlobbyMouse : Native
         UpdateExclusions();
         RegisterToggleHotkey();
         arrowCursor = LoadCursor(IntPtr.Zero, 32512 /*IDC_ARROW*/);
+        handCursor = LoadCursor(IntPtr.Zero, 32649 /*IDC_HAND*/);
         Ui.Start(cfg.Path, openSettings);
 
         timer = CreateWaitableTimerExW(IntPtr.Zero, null, 2 /*HIGH_RESOLUTION*/, 0x1F0003);
@@ -459,7 +460,7 @@ class BlobbyMouse : Native
             Log("pointer: Windows draws " + RealPointerSize(dpi) + " px at " + dpi + " dpi; cursor bitmap " + cell + " px; drawn at " + Math.Round(cell * k) + " px (PointerScale " + cfg.PointerScale + ")");
         }
         R.cfg = cfg;
-        R.Load(px, w, h, x, y, k, dpi / 96f, cfg.PointerScale * RealPointerSize(dpi) / 32f, mag.Ok, hCursor == arrowCursor);
+        R.Load(px, w, h, x, y, k, dpi / 96f, cfg.PointerScale * RealPointerSize(dpi) / 32f, mag.Ok, hCursor == arrowCursor || (cfg.PointyShapes == "arrow+hand" && hCursor == handCursor));
         cursorLayer.Ensure(R.W, R.H);
         hanging.Clear();
         deformedOnScreen = true;
@@ -1072,6 +1073,9 @@ class Config
 {
     public bool Shadow = true, Bend = true, Drips = false, Glass = true, HideSystemCursorInParsec = false, Pointy = false, PointyReturn = false;
     public float PointyReturnSeconds = 0.8f;
+    // Pointy tuning (defaults = the original behaviour)
+    public float PointyStiffness = 1, PointyWobble = 0.45f, PointyAmount = 1, PointyMaxAngle = 180, PointyMinSpeed = 150, PointySmoothing = 0;
+    public string PointyTip = "tip", PointyShapes = "arrow";
     public string Hotkey = "Ctrl+Alt+M";
     public float PointerScale = 2, GlassStrength = 2.2f, GlassTintAmount = 0.08f, GlassOutline = 0.35f, GlassBevel = 0.35f, GlassFrost = 0.6f, ShadowOpacity = 0.35f, ShadowBlur = 4f, ShadowOffset = 3f;
     public Color GlassTint = Color.FromArgb(0xD8, 0xF0, 0xFF);
@@ -1122,6 +1126,22 @@ Pointy = 0
 ; ease back upright when the pointer stops (0 = keep the last angle), after this many seconds
 PointyReturn = 0
 PointyReturnSeconds = 0.8
+; how quickly it swings round to face the motion: 0.2 (lazy) .. 3 (snappy)
+PointyStiffness = 1.0
+; overshoot: 0 = settles straight away, no swing past .. 1 = springy pendulum
+PointyWobble = 0.45
+; how far it turns towards the motion: 1 = points along it, 0.5 = halfway from upright
+PointyAmount = 1.0
+; most it may rotate away from upright, degrees (0 .. 180)
+PointyMaxAngle = 180
+; ignore movement slower than this (px/s at 100% scale) so jitter doesn't turn it
+PointyMinSpeed = 150
+; average the direction over recent movement: 0 = none .. 1 = heavy (wiggly paths don't flip it)
+PointySmoothing = 0
+; which end leads: tip (points where it's going) or tail (like a weather vane, points back where it came from)
+PointyTip = tip
+; which pointers turn: arrow, or arrow+hand (also the link hand)
+PointyShapes = arrow
 ; Liquid drips that form under the pointer, fall and splat.
 Drips = 0
 ; #RRGGBB or a colour name (e.g. #B0001A deep red, #39FF14 slime green)
@@ -1179,6 +1199,14 @@ MaxDrips = 10
                     case "pointy": Pointy = v != "0" && v.ToLowerInvariant() != "false" && v.ToLowerInvariant() != "off"; break;
                     case "pointyreturn": PointyReturn = v != "0" && v.ToLowerInvariant() != "false" && v.ToLowerInvariant() != "off"; break;
                     case "pointyreturnseconds": if (num) PointyReturnSeconds = Clamp(f, 0, 10); break;
+                    case "pointystiffness": if (num) PointyStiffness = Clamp(f, 0.1f, 5); break;
+                    case "pointywobble": if (num) PointyWobble = Clamp(f, 0, 1); break;
+                    case "pointyamount": if (num) PointyAmount = Clamp(f, 0, 1); break;
+                    case "pointymaxangle": if (num) PointyMaxAngle = Clamp(f, 0, 180); break;
+                    case "pointyminspeed": if (num) PointyMinSpeed = Clamp(f, 0, 5000); break;
+                    case "pointysmoothing": if (num) PointySmoothing = Clamp(f, 0, 1); break;
+                    case "pointytip": PointyTip = v.ToLowerInvariant().StartsWith("tail") ? "tail" : "tip"; break;
+                    case "pointyshapes": PointyShapes = v.ToLowerInvariant().Contains("hand") ? "arrow+hand" : "arrow"; break;
                     case "glass": Glass = v != "0" && v.ToLowerInvariant() != "false" && v.ToLowerInvariant() != "off"; break;
                     case "pointerscale": if (num) PointerScale = Clamp(f, 0.5f, 4); break;
                     case "glassstrength": if (num) GlassStrength = Clamp(f, 0, 5); break;

@@ -21,9 +21,13 @@ Parsec guest is connected it draws automatically; the rest of the time it stays 
 - **Jelly bend**: the pointer body lags and wobbles behind fast motion on a spring; the tip always stays
   exactly on the hotspot, so clicking is unaffected.
 - **Pointy mode** (off by default): the arrow behaves as if it's towed by its tip. The body swings
-  round behind the motion with a little overshoot, so it points where it's going. It can either hold
-  its last angle or ease back upright after a delay. Only the standard arrow turns; I-beams, hands and
-  resize cursors stay as they are.
+  round behind the motion with a little overshoot, so it points where it's going. You can tune:
+  - swing speed, wobble, how far it turns, a maximum angle, a minimum speed and direction smoothing;
+  - whether the tip or the tail leads (weather-vane style);
+  - whether the link hand turns too.
+
+  It either holds its last angle or eases back upright after a delay. I-beams, resize cursors and
+  the rest never turn.
 - **Drips** (off by default): liquid drips form under the pointer, fall and splat.
 - **Ctrl+Alt+M** (configurable) toggles manual mode: the glass pointer is drawn whether or not Parsec
   is connected, and the normal Windows pointer is hidden. Press again to go back to automatic.
@@ -153,15 +157,16 @@ under *Settings > Personalization > Taskbar > Other system tray icons*.
 
 The **settings window** (`BlobbyMouse.exe --settings`, or from the tray):
 
-- Every ini key is grouped into General, Glass, Shadow, Motion and Drips, each with a *Reset* link,
-  plus *Reset all to defaults*.
+- Every ini key is grouped into General, Glass, Shadow, Motion, Pointy mode and Drips, each with a
+  *Reset* link, plus *Reset all to defaults*.
 - Sliders show their value and apply immediately. Dependent controls are disabled while their feature
   is off.
 - **Hotkey recorder**: click the box and press a combination. It needs at least one of Ctrl, Alt, Shift
   or Win, and Esc cancels. If another app has already registered that combination, the window says so.
   BlobbyMouse then catches it with a low-level keyboard hook before that app does, so it overrides it.
-- **Live preview**: the real renderer draws the current style over a sample background, moving in a
-  loop with a pause so you can see bend, Pointy mode and the still glass.
+- **Live preview**: the real renderer draws the current style over a sample background. It moves in
+  a loop of a circle, a zig-zag with sharp corners and a wiggle, then pauses. That shows bend, the
+  Pointy-mode swing and wobble, smoothing and the still glass.
 - It follows the Windows light/dark app theme, including a dark title bar.
 - It edits only the keys you change and keeps your comments and hand edits. Edits made to the file
   while the window is open show up in it.
@@ -169,6 +174,8 @@ The **settings window** (`BlobbyMouse.exe --settings`, or from the tray):
   other apps.
 
 ![Pointy mode mid-motion in eight directions (rendered by the real renderer at 200%)](docs/pointy.png)
+
+![Moving right with the default settings, follow amount 0.5, max turn 45° and tail leads](docs/pointy-controls.png)
 
 ## Settings
 
@@ -191,6 +198,14 @@ The **settings window** (`BlobbyMouse.exe --settings`, or from the tray):
 | `Bend` | `1` | jelly bend on motion |
 | `BendStrength` | `1.0` | 0.2 (subtle) .. 2 (very floppy) |
 | `Pointy` | `0` | Pointy mode: the arrow is towed by its tip and points where it's going |
+| `PointyStiffness` | `1.0` | swing speed: how quickly it turns to face the motion, 0.2 (lazy) .. 3 (snappy) |
+| `PointyWobble` | `0.45` | overshoot: 0 = settles straight away .. 1 = springy pendulum |
+| `PointyAmount` | `1.0` | how far it turns towards the motion: 1 = points along it, 0.5 = halfway from upright |
+| `PointyMaxAngle` | `180` | most it may rotate away from upright, in degrees |
+| `PointyMinSpeed` | `150` | ignore movement slower than this (px/s at 100% scale), so jitter doesn't turn it |
+| `PointySmoothing` | `0` | average the direction over recent movement (0 .. 1), so wiggly paths don't flip it |
+| `PointyTip` | `tip` | `tip` leads (points where it's going) or `tail` leads (weather vane: points back where it came from) |
+| `PointyShapes` | `arrow` | `arrow`, or `arrow+hand` to turn the link hand too |
 | `PointyReturn`, `PointyReturnSeconds` | `0`, `0.8` | ease back upright this many seconds after stopping (0 = hold the last angle) |
 | `Drips` | `0` | liquid drips |
 | `DripColor`, `DripOpacity` | `#B0001A`, `0.85` | colour (`#RRGGBB` or a name) and opacity |
